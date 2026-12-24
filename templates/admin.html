@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>산타 vs 코하·마하 (관리자 16:9 송출)</title>
+<style>
+  :root { --santa-red:#d93829; --gold:#f6b93b; --emerald:#16a36b; --border:rgba(255,255,255,0.2); --text:#f7fbff; --muted:#b9cee2; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:radial-gradient(circle at 50% 0%,#144370 0%,#07192b 62%,#040d17 100%); color:var(--text); font-family:-apple-system,BlinkMacSystemFont,"Pretendard","Noto Sans KR",sans-serif; }
+  .app { max-width:1240px; margin:0 auto; padding:12px 14px 28px; }
+  .screen { width:100%; aspect-ratio:16/9; border-radius:18px; border:2px solid rgba(246,185,59,0.62); background:radial-gradient(circle at 18% 20%,rgba(217,56,41,0.28),transparent 44%),radial-gradient(circle at 82% 24%,rgba(43,158,223,0.3),transparent 46%),linear-gradient(180deg,#0b2644 0%,#0e3d6d 60%,#061727 100%); display:flex; flex-direction:column; justify-content:space-between; padding:14px 18px; box-shadow:0 24px 60px rgba(0,0,0,0.52); }
+  .top { display:flex; align-items:center; justify-content:space-between; }
+  .top h1 { margin:0; font-size:clamp(18px,2.4vw,28px); display:flex; align-items:center; gap:9px; }
+  .dot { width:11px; height:11px; border-radius:50%; background:#ff4747; box-shadow:0 0 12px #ff4747; }
+  .stats { display:flex; gap:8px; }
+  .stat { background:rgba(0,0,0,0.45); border:1px solid var(--border); border-radius:10px; padding:6px 12px; font-size:13px; font-weight:700; }
+  .stat b { color:var(--gold); font-size:18px; margin-left:4px; }
+  .stage { flex:1; display:grid; grid-template-columns:1fr auto 1fr auto; align-items:center; gap:14px; padding:10px 0; min-height:0; }
+  .side { display:flex; align-items:center; justify-content:center; gap:16px; border-radius:16px; padding:12px 14px; height:100%; max-height:240px; border:1px solid var(--border); }
+  .side.santa { background:rgba(217,56,41,0.16); border-color:rgba(217,56,41,0.65); }
+  .side.chal { background:rgba(43,158,223,0.16); border-color:rgba(43,158,223,0.65); }
+  .side img { width:clamp(80px,12vw,148px); height:clamp(80px,12vw,148px); object-fit:cover; border-radius:14px; border:2px solid var(--gold); }
+  .big-hand { font-size:clamp(40px,6vw,76px); line-height:1.05; margin-top:4px; }
+  .center { text-align:center; min-width:100px; }
+  .count { font-size:clamp(34px,5vw,60px); font-weight:900; color:var(--gold); line-height:1; }
+  .verdict { margin-top:6px; font-size:14px; font-weight:800; padding:5px 11px; border-radius:99px; background:rgba(0,0,0,0.45); }
+  .qr { background:#fff; color:#0b2d4d; border-radius:12px; padding:7px; text-align:center; width:112px; }
+  .qr img { width:98px; height:98px; display:block; }
+  .qr span { display:block; font-size:10px; font-weight:800; margin-top:2px; }
+  .bottom { background:rgba(4,14,26,0.9); border:1px solid var(--border); border-radius:14px; padding:9px 12px; }
+  .bhead { display:flex; justify-content:space-between; font-size:11.5px; color:var(--muted); font-weight:700; margin-bottom:6px; }
+  .grid10 { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:7px; }
+  .slot { display:flex; align-items:center; gap:7px; border-radius:10px; padding:6px 8px; min-height:46px; background:rgba(255,255,255,0.06); border:1px dashed rgba(255,255,255,0.22); cursor:pointer; min-width:0; }
+  .slot.alive { border-style:solid; border-color:rgba(22,163,107,0.85); background:rgba(22,163,107,0.2); }
+  .slot.out { border-style:solid; border-color:rgba(217,56,41,0.65); background:rgba(217,56,41,0.16); opacity:0.5; }
+  .slot.winner { border-style:solid; border-color:var(--gold); background:rgba(246,185,59,0.28); }
+  .slot img { width:28px; height:28px; border-radius:50%; object-fit:cover; flex-shrink:0; }
+  .snum { width:22px; height:22px; border-radius:6px; background:rgba(255,255,255,0.14); display:flex; align-items:center; justify-content:center; font-size:11px; font-weight:800; flex-shrink:0; }
+  .smeta { min-width:0; flex:1; }
+  .sname { font-size:12px; font-weight:800; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .slot.out .sname { text-decoration:line-through; }
+  .ssub { font-size:10px; color:var(--muted); white-space:nowrap; }
+  .panel { margin-top:12px; background:rgba(9,31,54,0.9); border:1px solid var(--border); border-radius:16px; padding:14px; display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between; }
+  .grp { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+  .btn { border:0; border-radius:10px; min-height:42px; padding:0 13px; font-size:13.5px; font-weight:800; cursor:pointer; color:#fff; background:#2b9edf; }
+  .btn.gold { background:linear-gradient(135deg,#f6b93b,#e09112); color:#1b1202; }
+  .btn.red { background:#d93829; }
+  .btn.green { background:#16a36b; }
+  .btn.ghost { background:rgba(255,255,255,0.1); border:1px solid var(--border); }
+  .inp { min-height:42px; border-radius:10px; border:1px solid var(--border); background:rgba(255,255,255,0.1); color:#fff; padding:0 10px; font-weight:700; }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="screen">
+    <div class="top">
+      <h1><span class="dot"></span>산타 할아버지 vs 코하·마하 LIVE</h1>
+      <div class="stats">
+        <div class="stat">ROUND<b id="aRound">1</b></div>
+        <div class="stat">생존<b id="aAlive">0</b> / 10명</div>
+      </div>
+    </div>
+    <div class="stage">
+      <div class="side santa">
+        <img src="/static/santa.jpg" alt="산타">
+        <div style="text-align:center;"><div style="font-size:20px;font-weight:800;color:#ff9e94;">산타 할아버지</div><div class="big-hand" id="aSanta">❓</div></div>
+      </div>
+      <div class="center">
+        <div class="count" id="aCenter">VS</div>
+        <div class="verdict" id="aVerdict">대기 중</div>
+      </div>
+      <div class="side chal">
+        <img id="aChalImg" src="/static/koha.jpg" alt="도전자">
+        <div style="text-align:center;"><div id="aChalName" style="font-size:20px;font-weight:800;color:#ffd180;">코하 (KOHA)</div><div class="big-hand" id="aChal">❓</div></div>
+      </div>
+      <div class="qr">
+        <img src="/qr.png" alt="실시간 입장 QR">
+        <span>QR 입장 (10명)</span>
+      </div>
+    </div>
+    <div class="bottom">
+      <div class="bhead"><span>참가자 ID 실시간 현황 (10칸 고정 슬롯 · 탭으로 생존/탈락 전환)</span><span id="aFilled">0 / 10명</span></div>
+      <div class="grid10" id="grid10"></div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="grp">
+      <input id="pinInp" class="inp" type="password" value="1225" placeholder="관리자 PIN" style="width:110px;">
+      <button class="btn ghost" onclick="post('/api/admin/challenger',{challenger:'koha'})">코하 vs 산타</button>
+      <button class="btn ghost" onclick="post('/api/admin/challenger',{challenger:'maha'})">마하 vs 산타</button>
+      <button class="btn gold" onclick="post('/api/admin/round',{mode:'random'})">🎲 랜덤 패 공개</button>
+      <button class="btn red" onclick="post('/api/admin/round',{mode:'santa_win'})">산타 승</button>
+      <button class="btn green" onclick="post('/api/admin/round',{mode:'chal_win'})">도전자 승</button>
+      <button class="btn" onclick="post('/api/admin/reset_match',{})">라운드 초기화</button>
+      <button class="btn ghost" onclick="post('/api/admin/fill_demo',{})">예시 10명</button>
+      <button class="btn ghost" onclick="post('/api/admin/clear',{})">전체 비우기</button>
+    </div>
+    <div class="grp">
+      <a class="btn ghost" href="/qr.png" download="santa_rps_entry_qr.png" style="display:inline-flex;align-items:center;text-decoration:none;">⬇ 인쇄용 QR 저장</a>
+    </div>
+  </div>
+</div>
+<script>
+const E = { scissors:'✌️', rock:'✊', paper:'🖐️' };
+function render(d){
+  document.getElementById('aRound').textContent = d.round;
+  const alive = d.players.filter(p=>p.status==='alive'||p.status==='winner').length;
+  document.getElementById('aAlive').textContent = alive;
+  document.getElementById('aFilled').textContent = `${d.players.length} / 10명`;
+  const isK = d.challenger !== 'maha';
+  document.getElementById('aChalImg').src = isK?'/static/koha.jpg':'/static/maha.jpg';
+  document.getElementById('aChalName').textContent = isK?'코하 (KOHA)':'마하 (MAHA)';
+  document.getElementById('aSanta').textContent = d.santa_hand?E[d.santa_hand]:'❓';
+  document.getElementById('aChal').textContent = d.chal_hand?E[d.chal_hand]:'❓';
+  document.getElementById('aCenter').textContent = d.center_text || 'VS';
+  document.getElementById('aVerdict').textContent = d.verdict || '대기 중';
+
+  const g = document.getElementById('grid10'); g.textContent='';
+  for(let i=1;i<=10;i++){
+    const p = d.players.find(x=>x.slot===i);
+    const el = document.createElement('div');
+    el.className = 'slot' + (p ? ' ' + p.status : '');
+    if(!p){
+      el.innerHTML = `<div class="snum">${i}</div><div class="smeta"><div class="sname" style="color:#7e98b3;">대기 중</div><div class="ssub">빈 슬롯</div></div>`;
+    } else {
+      el.onclick = () => post('/api/admin/toggle_slot',{slot:i});
+      const im = document.createElement('img'); im.src = p.char==='maha'?'/static/maha_face.jpg':'/static/koha_face.jpg';
+      const meta = document.createElement('div'); meta.className='smeta';
+      const nm = document.createElement('div'); nm.className='sname'; nm.textContent = p.display_id;
+      const sb = document.createElement('div'); sb.className='ssub';
+      const h = p.hand ? E[p.hand]+' ' : '';
+      sb.textContent = p.status==='winner'?'👑 우승':(p.status==='alive'?h+'생존':h+'탈락');
+      meta.appendChild(nm); meta.appendChild(sb); el.appendChild(im); el.appendChild(meta);
+    }
+    g.appendChild(el);
+  }
+}
+async function poll(){ const r = await fetch('/api/state',{cache:'no-store'}); if(r.ok) render(await r.json()); }
+async function post(url, body){
+  const pin = document.getElementById('pinInp').value;
+  const r = await fetch(url,{method:'POST',headers:{'Content-Type':'application/json','X-Admin-Pin':pin},body:JSON.stringify(body)});
+  const d = await r.json(); if(!r.ok){ alert(d.error||'오류'); return; } render(d);
+}
+poll(); setInterval(poll, 2000);
+</script>
+</body>
+</html>

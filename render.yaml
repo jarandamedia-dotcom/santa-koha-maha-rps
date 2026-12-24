@@ -1,0 +1,10 @@
+services:
+  - type: web
+    name: santa-koha-maha-rps
+    env: docker
+    plan: free
+    envVars:
+      - key: ADMIN_PIN
+        value: "1225"
+      - key: PUBLIC_URL
+        value: ""

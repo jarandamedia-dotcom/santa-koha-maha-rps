@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>산타 vs 코하·마하 (참가자)</title>
+<style>
+  :root { --santa-red:#d93829; --gold:#f6b93b; --emerald:#16a36b; --koha-orange:#f68b1f; --border:rgba(255,255,255,0.18); --text:#f7fbff; --muted:#b9cee2; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body { margin:0; min-height:100vh; background:radial-gradient(circle at 50% 0%,#16497a 0%,#092138 58%,#05111d 100%); color:var(--text); font-family:-apple-system,BlinkMacSystemFont,"Pretendard","Noto Sans KR",sans-serif; }
+  .app { max-width:460px; margin:0 auto; padding:16px 14px 32px; }
+  .hidden { display:none !important; }
+  .header { text-align:center; margin-bottom:12px; }
+  .header h1 { margin:0; font-size:23px; }
+  .cap { display:inline-block; margin-top:6px; padding:4px 12px; border-radius:999px; background:rgba(246,185,59,0.18); border:1px solid rgba(246,185,59,0.55); color:var(--gold); font-size:12.5px; font-weight:800; }
+  .cap.full { background:rgba(217,56,41,0.28); border-color:var(--santa-red); color:#ffd4cf; }
+  .panel { background:rgba(9,31,54,0.9); border:1px solid var(--border); border-radius:18px; padding:16px; box-shadow:0 18px 42px rgba(0,0,0,0.4); }
+  .guide { margin:10px 0 12px; padding:11px 12px; border-radius:12px; background:rgba(246,185,59,0.12); border:1px solid rgba(246,185,59,0.45); font-size:12.5px; line-height:1.5; color:#fff2cc; }
+  .inp { width:100%; min-height:50px; border-radius:12px; border:2px solid rgba(255,255,255,0.24); background:rgba(255,255,255,0.09); color:#fff; font-size:16px; font-weight:700; padding:0 14px; text-align:center; outline:none; }
+  .inp:focus { border-color:var(--gold); }
+  .char-grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin:12px 0; }
+  .char-card { border:2px solid transparent; border-radius:14px; background:rgba(255,255,255,0.08); padding:8px; text-align:center; color:#fff; cursor:pointer; font-weight:800; }
+  .char-card img { width:100%; aspect-ratio:1; object-fit:cover; border-radius:10px; display:block; margin-bottom:6px; }
+  .char-card.koha.selected { border-color:var(--koha-orange); background:rgba(246,139,31,0.2); }
+  .char-card.maha.selected { border-color:#6ea8ff; background:rgba(43,158,223,0.22); }
+  .btn { width:100%; min-height:48px; border:0; border-radius:13px; background:linear-gradient(135deg,#f6b93b,#e09112); color:#1b1202; font-size:15px; font-weight:800; cursor:pointer; }
+  .btn:disabled { opacity:0.42; cursor:not-allowed; }
+  .err { min-height:18px; font-size:12px; font-weight:700; color:#ff9e94; text-align:center; margin:6px 0; }
+  .hud { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin-bottom:12px; }
+  .hud div { background:rgba(0,0,0,0.28); border:1px solid rgba(255,255,255,0.12); border-radius:12px; padding:8px 6px; text-align:center; }
+  .hud small { display:block; font-size:11px; color:var(--muted); }
+  .hud b { font-size:17px; color:var(--gold); }
+  .vs { display:grid; grid-template-columns:1fr auto 1fr; align-items:center; gap:8px; background:linear-gradient(160deg,rgba(217,56,41,0.22),rgba(20,83,136,0.38)); border:1px solid var(--border); border-radius:16px; padding:12px 10px; margin-bottom:12px; text-align:center; }
+  .vs img { width:76px; height:76px; object-fit:cover; border-radius:50%; border:3px solid var(--gold); }
+  .hand { margin:6px auto 0; width:54px; height:54px; border-radius:14px; background:rgba(255,255,255,0.14); border:1px solid rgba(255,255,255,0.24); display:flex; align-items:center; justify-content:center; font-size:29px; }
+  .status { min-height:44px; border-radius:12px; padding:9px 12px; margin-bottom:12px; display:flex; align-items:center; justify-content:center; text-align:center; font-weight:800; font-size:14px; background:rgba(255,255,255,0.1); }
+  .status.alive { background:rgba(22,163,107,0.24); border:1px solid var(--emerald); color:#b7ffdf; }
+  .status.out { background:rgba(217,56,41,0.26); border:1px solid var(--santa-red); color:#ffd4cf; }
+  .status.winner { background:rgba(246,185,59,0.28); border:1px solid var(--gold); color:#fff4d1; }
+  .pad { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; }
+  .rps { border:1px solid var(--border); border-radius:14px; background:rgba(255,255,255,0.1); color:#fff; min-height:84px; font-size:15px; font-weight:800; cursor:pointer; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:3px; }
+  .rps span { font-size:30px; }
+  .rps.picked { border-color:var(--gold); background:rgba(246,185,59,0.3); }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="header">
+    <h1>🎅 산타 vs 코하·마하</h1>
+    <div class="cap" id="capBadge">선착순 입장 현황 0 / 10명</div>
+  </header>
+  <main class="panel">
+    <section id="joinBox">
+      <h2 style="margin:0 0 6px;font-size:20px;text-align:center;">참가자 ID를 직접 입력해 주세요</h2>
+      <div class="guide">
+        <b>입력 안내:</b> 영문·한글·숫자 <b>2~12자</b>로 직접 입력해 주세요.<br>
+        • 자동 생성 없이 입력한 ID로 <b>선착순 10명</b>만 입장됩니다.
+      </div>
+      <input id="manualId" class="inp" maxlength="12" placeholder="내 참가자 ID 직접 입력" oninput="checkInput()">
+      <div class="char-grid">
+        <button class="char-card koha selected" id="pickK" onclick="pickChar('koha')"><img src="/static/koha.jpg" alt="코하">코하 (KOHA)</button>
+        <button class="char-card maha" id="pickM" onclick="pickChar('maha')"><img src="/static/maha.jpg" alt="마하">마하 (MAHA)</button>
+      </div>
+      <div class="err" id="errMsg"></div>
+      <button class="btn" id="joinBtn" disabled onclick="joinGame()">이 ID로 선착순 입장하기</button>
+    </section>
+
+    <section id="playBox" class="hidden">
+      <div class="hud">
+        <div><small>ROUND</small><b id="pRound">1</b></div>
+        <div><small>내 순번</small><b id="pSeat">-</b></div>
+        <div><small>내 ID</small><b id="pId" style="font-size:14px;">-</b></div>
+      </div>
+      <div class="vs">
+        <div><img src="/static/santa_face.jpg" alt="산타"><div style="font-weight:800;font-size:14px;margin-top:4px;">산타</div><div class="hand" id="santaHand">❓</div></div>
+        <div style="font-size:24px;font-weight:900;color:var(--gold);">VS</div>
+        <div><img id="myImg" src="/static/koha_face.jpg" alt="내 캐릭터"><div id="myCharName" style="font-weight:800;font-size:14px;margin-top:4px;">코하</div><div class="hand" id="myHand">❓</div></div>
+      </div>
+      <div class="status alive" id="statusBar">가위 · 바위 · 보를 선택하세요!</div>
+      <div class="pad">
+        <button class="rps" data-h="scissors" onclick="playHand('scissors')"><span>✌️</span>가위</button>
+        <button class="rps" data-h="rock" onclick="playHand('rock')"><span>✊</span>바위</button>
+        <button class="rps" data-h="paper" onclick="playHand('paper')"><span>🖐️</span>보</button>
+      </div>
+    </section>
+  </main>
+</div>
+<script>
+const E = { scissors:'✌️', rock:'✊', paper:'🖐️' };
+let st = { players:[], round:1, santa_hand:'', me:null };
+let selChar = 'koha';
+
+function pickChar(c){ selChar=c; document.getElementById('pickK').classList.toggle('selected',c==='koha'); document.getElementById('pickM').classList.toggle('selected',c==='maha'); }
+function checkInput(){
+  const v = document.getElementById('manualId').value.trim();
+  const full = st.players.length >= 10;
+  const dup = st.players.some(p => p.display_id.toLowerCase() === v.toLowerCase());
+  const err = document.getElementById('errMsg');
+  const btn = document.getElementById('joinBtn');
+  if(full){ err.textContent='선착순 10명 입장이 마감되었습니다.'; btn.disabled=true; return; }
+  if(v.length<2){ err.textContent=v?'2자 이상 입력해 주세요.':''; btn.disabled=true; return; }
+  if(dup){ err.textContent='이미 등록된 ID입니다.'; btn.disabled=true; return; }
+  err.textContent=''; btn.disabled=false;
+}
+function render(d){
+  st = d;
+  const full = d.players.length >= 10;
+  const cap = document.getElementById('capBadge');
+  cap.classList.toggle('full', full && !d.me);
+  cap.textContent = full ? `선착순 마감 (${d.players.length} / 10명)` : `선착순 입장 현황 ${d.players.length} / 10명`;
+  const joined = !!d.me;
+  document.getElementById('joinBox').classList.toggle('hidden', joined);
+  document.getElementById('playBox').classList.toggle('hidden', !joined);
+  if(!joined){ checkInput(); return; }
+  const p = d.me;
+  document.getElementById('pRound').textContent = d.round;
+  document.getElementById('pSeat').textContent = `${p.slot} / 10`;
+  document.getElementById('pId').textContent = p.display_id;
+  document.getElementById('myImg').src = p.char==='maha'?'/static/maha_face.jpg':'/static/koha_face.jpg';
+  document.getElementById('myCharName').textContent = p.char==='maha'?'마하':'코하';
+  document.getElementById('santaHand').textContent = d.santa_hand?E[d.santa_hand]:'❓';
+  document.getElementById('myHand').textContent = p.hand?E[p.hand]:'❓';
+  const bar = document.getElementById('statusBar');
+  bar.className = 'status ' + p.status;
+  if(p.status==='winner') bar.textContent = `🎉 최후의 1인 우승! (${p.display_id})`;
+  else if(p.status==='out') bar.textContent = '아쉽게 탈락했습니다. 다음 게임을 기다려 주세요.';
+  else if(p.hand) bar.textContent = `제출 완료 (${E[p.hand]}) · 산타 패 공개 대기 중!`;
+  else bar.textContent = '가위 · 바위 · 보를 선택하세요!';
+  document.querySelectorAll('.rps').forEach(b=>{ b.disabled = p.status!=='alive'; b.classList.toggle('picked', p.hand===b.dataset.h); });
+}
+async function poll(){ const r = await fetch('/api/state',{cache:'no-store'}); if(r.ok) render(await r.json()); }
+async function joinGame(){
+  const r = await fetch('/api/join',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({display_id:document.getElementById('manualId').value.trim(),char:selChar})});
+  const d = await r.json(); if(!r.ok){ document.getElementById('errMsg').textContent=d.error||'오류'; return; } render(d);
+}
+async function playHand(hand){
+  const r = await fetch('/api/play',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({hand})});
+  const d = await r.json(); if(r.ok) render(d);
+}
+poll(); setInterval(poll, 2000);
+</script>
+</body>
+</html>
