@@ -3,12 +3,14 @@ import os
 import random
 import secrets
 import sqlite3
+import time
 from flask import Flask, jsonify, make_response, render_template, request, send_file
 
 app = Flask(__name__)
 app.config["JSON_AS_ASCII"] = False
 
-MAX_SLOTS = 10
+MAX_SLOTS = 20
+COUNTDOWN_MS = 3200
 HANDS = ("scissors", "rock", "paper")
 WIN_AGAINST = {"scissors": "paper", "rock": "scissors", "paper": "rock"}
 LOSE_AGAINST = {"scissors": "rock", "rock": "paper", "paper": "scissors"}
@@ -40,7 +42,7 @@ def init_db():
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS players (
-                slot INTEGER PRIMARY KEY CHECK(slot >= 1 AND slot <= 10),
+                slot INTEGER PRIMARY KEY CHECK(slot >= 1 AND slot <= 20),
                 user_id TEXT NOT NULL,
                 display_id TEXT NOT NULL,
                 char TEXT NOT NULL CHECK(char IN ('koha', 'maha')),
@@ -51,6 +53,38 @@ def init_db():
             )
             """
         )
+        # Migration: upgrade old CHECK(slot <= 10) table to CHECK(slot <= 20) safely
+        tbl_row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='players'"
+        ).fetchone()
+        if tbl_row and tbl_row["sql"] and "slot <= 10" in tbl_row["sql"]:
+            conn.execute("ALTER TABLE players RENAME TO players_old_10")
+            conn.execute(
+                """
+                CREATE TABLE players (
+                    slot INTEGER PRIMARY KEY CHECK(slot >= 1 AND slot <= 20),
+                    user_id TEXT NOT NULL,
+                    display_id TEXT NOT NULL,
+                    char TEXT NOT NULL CHECK(char IN ('koha', 'maha')),
+                    hand TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'alive' CHECK(status IN ('alive', 'out', 'winner')),
+                    last_result TEXT NOT NULL DEFAULT '',
+                    ready_next INTEGER NOT NULL DEFAULT 0
+                )
+                """
+            )
+            old_cols = {r["name"] for r in conn.execute("PRAGMA table_info(players_old_10)").fetchall()}
+            lr_expr = "last_result" if "last_result" in old_cols else "''"
+            rn_expr = "ready_next" if "ready_next" in old_cols else "0"
+            conn.execute(
+                f"""
+                INSERT INTO players (slot, user_id, display_id, char, hand, status, last_result, ready_next)
+                SELECT slot, user_id, display_id, char, hand, status, {lr_expr}, {rn_expr}
+                FROM players_old_10
+                """
+            )
+            conn.execute("DROP TABLE players_old_10")
+
         # Migration-safe column additions for existing DBs
         cols = {r["name"] for r in conn.execute("PRAGMA table_info(players)").fetchall()}
         if "last_result" not in cols:
@@ -67,6 +101,8 @@ def init_db():
             "verdict": "가위·바위·보 선택 중",
             "center_text": "VS",
             "winner_id": "",
+            "reveal_id": "0",
+            "reveal_at": "0",
         }
         for k, v in defaults.items():
             conn.execute("INSERT OR IGNORE INTO meta (k, v) VALUES (?, ?)", (k, v))
@@ -84,6 +120,9 @@ def read_snapshot(conn):
     ).fetchall()
     return {
         "max_slots": MAX_SLOTS,
+        "server_time": int(time.time() * 1000),
+        "reveal_id": int(meta.get("reveal_id", "0")),
+        "reveal_at": int(meta.get("reveal_at", "0")),
         "round": int(meta.get("round", "1")),
         "phase": meta.get("phase", "playing"),
         "challenger": meta.get("challenger", "koha"),
@@ -232,7 +271,7 @@ def api_join():
             seat = next((s for s in range(1, MAX_SLOTS + 1) if s not in used), None)
             if seat is None:
                 conn.execute("ROLLBACK")
-                return jsonify(ok=False, error="선착순 10명 정원이 마감되었습니다."), 409
+                return jsonify(ok=False, error=f"선착순 {MAX_SLOTS}명 정원이 마감되었습니다."), 409
             conn.execute(
                 "INSERT INTO players (slot, user_id, display_id, char, hand, status, last_result, ready_next) VALUES (?, ?, ?, ?, '', 'alive', '', 0)",
                 (seat, uid, display_id, char),
@@ -346,7 +385,7 @@ def admin_add_slot():
         seat = next((s for s in range(1, MAX_SLOTS + 1) if s not in used), None)
         if seat is None:
             conn.execute("ROLLBACK")
-            return jsonify(ok=False, error="최대 10명 슬롯이 모두 찼습니다."), 409
+            return jsonify(ok=False, error=f"최대 {MAX_SLOTS}명 슬롯이 모두 찼습니다."), 409
         conn.execute(
             "INSERT INTO players (slot, user_id, display_id, char, hand, status, last_result, ready_next) VALUES (?, ?, ?, ?, '', 'alive', '', 0)",
             (seat, f"manual-{seat}-{secrets.token_hex(4)}", display_id, char),
@@ -434,6 +473,9 @@ def admin_round():
         else:
             santa_hand = random.choice(HANDS)
 
+        next_rev_id = int(meta.get("reveal_id", "0")) + 1
+        reveal_at = int(time.time() * 1000) + COUNTDOWN_MS
+
         out = judge(chal_hand, santa_hand)
         if out == "draw":
             conn.execute(
@@ -441,6 +483,8 @@ def admin_round():
             )
             set_meta(conn, {
                 "phase": "result",
+                "reveal_id": str(next_rev_id),
+                "reveal_at": str(reveal_at),
                 "santa_hand": santa_hand,
                 "chal_hand": chal_hand,
                 "center_text": "DRAW",
@@ -480,11 +524,18 @@ def admin_round():
 
         winner_id = crown_if_single_survivor(conn)
         if winner_id:
-            set_meta(conn, {"santa_hand": santa_hand, "chal_hand": chal_hand})
+            set_meta(conn, {
+                "reveal_id": str(next_rev_id),
+                "reveal_at": str(reveal_at),
+                "santa_hand": santa_hand,
+                "chal_hand": chal_hand,
+            })
         else:
             lbl = "코하" if chal == "koha" else "마하"
             set_meta(conn, {
                 "phase": "result",
+                "reveal_id": str(next_rev_id),
+                "reveal_at": str(reveal_at),
                 "santa_hand": santa_hand,
                 "chal_hand": chal_hand,
                 "center_text": "승!" if out == "win" else "패!",
@@ -534,6 +585,7 @@ def admin_next_round():
         set_meta(conn, {
             "round": str(next_r),
             "phase": "playing",
+            "reveal_at": "0",
             "santa_hand": "",
             "chal_hand": "",
             "center_text": "VS",
@@ -550,12 +602,17 @@ def admin_next_round():
 def admin_fill_demo():
     if not check_admin():
         return jsonify(ok=False, error="관리자 PIN이 올바르지 않습니다."), 403
-    names = ["두산팬77", "인천_19", "선학_25", "코하사랑", "마하최고", "민수", "지연_04", "산타킹", "핸드볼팬", "크리스마스"]
+    names = [
+        "두산팬77", "인천_19", "선학_25", "코하사랑", "마하최고",
+        "민수", "지연_04", "산타킹", "핸드볼팬", "크리스마스",
+        "영종러버", "H리그짱", "루돌프", "겨울왕국", "승리요정",
+        "슈퍼세이브", "골키퍼1", "윙플레이", "피봇킹", "산타도전자",
+    ]
     conn = get_conn()
     try:
         conn.execute("BEGIN IMMEDIATE")
         conn.execute("DELETE FROM players")
-        for idx, nm in enumerate(names, start=1):
+        for idx, nm in enumerate(names[:MAX_SLOTS], start=1):
             conn.execute(
                 "INSERT INTO players (slot, user_id, display_id, char, hand, status, last_result, ready_next) VALUES (?, ?, ?, ?, '', 'alive', '', 0)",
                 (idx, f"demo-{idx}", nm, "koha" if idx % 2 == 1 else "maha"),
@@ -563,6 +620,7 @@ def admin_fill_demo():
         set_meta(conn, {
             "round": "1",
             "phase": "playing",
+            "reveal_at": "0",
             "santa_hand": "",
             "chal_hand": "",
             "center_text": "VS",
@@ -585,6 +643,7 @@ def admin_reset_match():
         set_meta(conn, {
             "round": "1",
             "phase": "playing",
+            "reveal_at": "0",
             "santa_hand": "",
             "chal_hand": "",
             "center_text": "VS",
@@ -606,6 +665,7 @@ def admin_clear():
         set_meta(conn, {
             "round": "1",
             "phase": "playing",
+            "reveal_at": "0",
             "santa_hand": "",
             "chal_hand": "",
             "center_text": "VS",
