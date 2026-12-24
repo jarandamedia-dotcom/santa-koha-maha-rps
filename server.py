@@ -45,17 +45,28 @@ def init_db():
                 display_id TEXT NOT NULL,
                 char TEXT NOT NULL CHECK(char IN ('koha', 'maha')),
                 hand TEXT NOT NULL DEFAULT '',
-                status TEXT NOT NULL DEFAULT 'alive' CHECK(status IN ('alive', 'out', 'winner'))
+                status TEXT NOT NULL DEFAULT 'alive' CHECK(status IN ('alive', 'out', 'winner')),
+                last_result TEXT NOT NULL DEFAULT '',
+                ready_next INTEGER NOT NULL DEFAULT 0
             )
             """
         )
+        # Migration-safe column additions for existing DBs
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(players)").fetchall()}
+        if "last_result" not in cols:
+            conn.execute("ALTER TABLE players ADD COLUMN last_result TEXT NOT NULL DEFAULT ''")
+        if "ready_next" not in cols:
+            conn.execute("ALTER TABLE players ADD COLUMN ready_next INTEGER NOT NULL DEFAULT 0")
+
         defaults = {
             "round": "1",
+            "phase": "playing",
             "challenger": "koha",
             "santa_hand": "",
             "chal_hand": "",
-            "verdict": "라운드 대기 중",
+            "verdict": "가위·바위·보 선택 중",
             "center_text": "VS",
+            "winner_id": "",
         }
         for k, v in defaults.items():
             conn.execute("INSERT OR IGNORE INTO meta (k, v) VALUES (?, ?)", (k, v))
@@ -69,16 +80,18 @@ init_db()
 def read_snapshot(conn):
     meta = {r["k"]: r["v"] for r in conn.execute("SELECT k, v FROM meta").fetchall()}
     rows = conn.execute(
-        "SELECT slot, display_id, char, hand, status FROM players ORDER BY slot ASC"
+        "SELECT slot, display_id, char, hand, status, last_result, ready_next FROM players ORDER BY slot ASC"
     ).fetchall()
     return {
         "max_slots": MAX_SLOTS,
         "round": int(meta.get("round", "1")),
+        "phase": meta.get("phase", "playing"),
         "challenger": meta.get("challenger", "koha"),
         "santa_hand": meta.get("santa_hand", ""),
         "chal_hand": meta.get("chal_hand", ""),
         "verdict": meta.get("verdict", "라운드 대기 중"),
         "center_text": meta.get("center_text", "VS"),
+        "winner_id": meta.get("winner_id", ""),
         "players": [dict(r) for r in rows],
     }
 
@@ -91,7 +104,7 @@ def read_me(conn, uid):
     if not uid:
         return None
     row = conn.execute(
-        "SELECT slot, display_id, char, hand, status FROM players WHERE user_id = ? LIMIT 1",
+        "SELECT slot, display_id, char, hand, status, last_result, ready_next FROM players WHERE user_id = ? LIMIT 1",
         (uid,),
     ).fetchone()
     return dict(row) if row else None
@@ -114,6 +127,28 @@ def judge(mine, santa):
     if mine == santa:
         return "draw"
     return "win" if WIN_AGAINST.get(mine) == santa else "lose"
+
+
+def crown_if_single_survivor(conn):
+    """If exactly 1 alive/winner remains (and at least 2 total players or game already started), crown them."""
+    all_count = conn.execute("SELECT COUNT(*) AS c FROM players").fetchone()["c"]
+    active = conn.execute(
+        "SELECT slot, display_id FROM players WHERE status IN ('alive', 'winner') ORDER BY slot ASC"
+    ).fetchall()
+    if all_count >= 1 and len(active) == 1:
+        w = active[0]
+        conn.execute(
+            "UPDATE players SET status = 'winner', last_result = 'winner', ready_next = 0 WHERE slot = ?",
+            (w["slot"],),
+        )
+        set_meta(conn, {
+            "phase": "finished",
+            "center_text": "🏆",
+            "winner_id": w["display_id"],
+            "verdict": f"최후의 1인 당첨! {w['display_id']} 축하합니다!",
+        })
+        return w["display_id"]
+    return None
 
 
 # ==================== PAGES ====================
@@ -199,7 +234,7 @@ def api_join():
                 conn.execute("ROLLBACK")
                 return jsonify(ok=False, error="선착순 10명 정원이 마감되었습니다."), 409
             conn.execute(
-                "INSERT INTO players (slot, user_id, display_id, char, hand, status) VALUES (?, ?, ?, ?, '', 'alive')",
+                "INSERT INTO players (slot, user_id, display_id, char, hand, status, last_result, ready_next) VALUES (?, ?, ?, ?, '', 'alive', '', 0)",
                 (seat, uid, display_id, char),
             )
             conn.execute("COMMIT")
@@ -223,6 +258,8 @@ def api_play():
     conn = get_conn()
     try:
         conn.execute("BEGIN IMMEDIATE")
+        phase_row = conn.execute("SELECT v FROM meta WHERE k = 'phase'").fetchone()
+        phase = phase_row["v"] if phase_row else "playing"
         row = conn.execute(
             "SELECT slot, status FROM players WHERE user_id = ? LIMIT 1", (uid,)
         ).fetchone()
@@ -231,8 +268,35 @@ def api_play():
             return jsonify(ok=False, error="먼저 참가자 ID를 등록해 주세요."), 400
         if row["status"] != "alive":
             conn.execute("ROLLBACK")
-            return jsonify(ok=False, error="현재 라운드에 참여할 수 없는 상태입니다."), 400
+            return jsonify(ok=False, error="탈락하여 더 이상 참여할 수 없습니다."), 400
+        if phase != "playing":
+            conn.execute("ROLLBACK")
+            return jsonify(ok=False, error="다음 라운드가 시작되면 선택할 수 있습니다."), 400
         conn.execute("UPDATE players SET hand = ? WHERE slot = ?", (hand, row["slot"]))
+        conn.execute("COMMIT")
+        snap = read_snapshot(conn)
+        snap["me"] = read_me(conn, uid)
+        return jsonify(ok=True, **snap)
+    finally:
+        conn.close()
+
+
+@app.post("/api/ready_next")
+def api_ready_next():
+    uid = get_uid()
+    conn = get_conn()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT slot, status FROM players WHERE user_id = ? LIMIT 1", (uid,)
+        ).fetchone()
+        if not row:
+            conn.execute("ROLLBACK")
+            return jsonify(ok=False, error="먼저 참가자 ID를 등록해 주세요."), 400
+        if row["status"] != "alive":
+            conn.execute("ROLLBACK")
+            return jsonify(ok=False, error="탈락한 상태에서는 다음 라운드에 참여할 수 없습니다."), 400
+        conn.execute("UPDATE players SET ready_next = 1 WHERE slot = ?", (row["slot"],))
         conn.execute("COMMIT")
         snap = read_snapshot(conn)
         snap["me"] = read_me(conn, uid)
@@ -284,7 +348,7 @@ def admin_add_slot():
             conn.execute("ROLLBACK")
             return jsonify(ok=False, error="최대 10명 슬롯이 모두 찼습니다."), 409
         conn.execute(
-            "INSERT INTO players (slot, user_id, display_id, char, hand, status) VALUES (?, ?, ?, ?, '', 'alive')",
+            "INSERT INTO players (slot, user_id, display_id, char, hand, status, last_result, ready_next) VALUES (?, ?, ?, ?, '', 'alive', '', 0)",
             (seat, f"manual-{seat}-{secrets.token_hex(4)}", display_id, char),
         )
         conn.execute("COMMIT")
@@ -295,16 +359,47 @@ def admin_add_slot():
 
 @app.post("/api/admin/toggle_slot")
 def admin_toggle_slot():
+    """Manually mark a player win (alive) or lose (out). Auto-crowns if 1 survivor left."""
     if not check_admin():
         return jsonify(ok=False, error="관리자 PIN이 올바르지 않습니다."), 403
     slot = int((request.get_json(silent=True) or {}).get("slot", 0))
     conn = get_conn()
     try:
-        row = conn.execute("SELECT status FROM players WHERE slot = ?", (slot,)).fetchone()
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT status, display_id FROM players WHERE slot = ?", (slot,)).fetchone()
         if not row:
+            conn.execute("ROLLBACK")
             return jsonify(ok=False, error="빈 슬롯입니다."), 404
-        nxt = "out" if row["status"] in ("alive", "winner") else "alive"
-        conn.execute("UPDATE players SET status = ? WHERE slot = ?", (nxt, slot))
+
+        if row["status"] in ("alive", "winner"):
+            # Mark as defeated (locked, grey ID remains visible)
+            conn.execute(
+                "UPDATE players SET status = 'out', last_result = 'lose', ready_next = 0 WHERE slot = ?",
+                (slot,),
+            )
+            winner_id = crown_if_single_survivor(conn)
+            if not winner_id:
+                set_meta(conn, {"verdict": f"{row['display_id']} 탈락 처리됨"})
+        else:
+            # Revive as alive/winner
+            conn.execute(
+                "UPDATE players SET status = 'alive', last_result = 'win', ready_next = 0 WHERE slot = ?",
+                (slot,),
+            )
+            # If someone else was crowned, return them to alive since 2+ players are now active
+            conn.execute(
+                "UPDATE players SET status = 'alive', last_result = 'win' WHERE status = 'winner'"
+            )
+            alive_cnt = conn.execute(
+                "SELECT COUNT(*) AS c FROM players WHERE status = 'alive'"
+            ).fetchone()["c"]
+            set_meta(conn, {
+                "phase": "playing",
+                "center_text": "VS",
+                "winner_id": "",
+                "verdict": f"{row['display_id']} 생존 · {alive_cnt}명 진행 중",
+            })
+        conn.execute("COMMIT")
         return jsonify(ok=True, **read_snapshot(conn))
     finally:
         conn.close()
@@ -320,7 +415,6 @@ def admin_round():
         conn.execute("BEGIN IMMEDIATE")
         meta = {r["k"]: r["v"] for r in conn.execute("SELECT k, v FROM meta").fetchall()}
         chal = meta.get("challenger", "koha")
-        round_num = int(meta.get("round", "1"))
         alive_rows = conn.execute(
             "SELECT slot, char, hand, display_id FROM players WHERE status = 'alive' ORDER BY slot ASC"
         ).fetchall()
@@ -328,9 +422,7 @@ def admin_round():
             conn.execute("ROLLBACK")
             return jsonify(ok=False, error="먼저 참가자를 등록해 주세요."), 400
         if len(alive_rows) == 1:
-            w = alive_rows[0]
-            conn.execute("UPDATE players SET status = 'winner' WHERE slot = ?", (w["slot"],))
-            set_meta(conn, {"center_text": "👑", "verdict": f"최후의 1인: {w['display_id']}"})
+            crown_if_single_survivor(conn)
             conn.execute("COMMIT")
             return jsonify(ok=True, **read_snapshot(conn))
 
@@ -344,11 +436,15 @@ def admin_round():
 
         out = judge(chal_hand, santa_hand)
         if out == "draw":
+            conn.execute(
+                "UPDATE players SET last_result = 'draw', ready_next = 0 WHERE status = 'alive'"
+            )
             set_meta(conn, {
+                "phase": "result",
                 "santa_hand": santa_hand,
                 "chal_hand": chal_hand,
                 "center_text": "DRAW",
-                "verdict": "무승부! 재대결",
+                "verdict": "무승부! [다음 라운드] 버튼을 눌러 재대결하세요",
             })
             conn.execute("COMMIT")
             return jsonify(ok=True, **read_snapshot(conn))
@@ -360,36 +456,90 @@ def admin_round():
                     WIN_AGAINST[santa_hand] if idx % 2 == 0 else LOSE_AGAINST[santa_hand]
                 )
             res = judge(p_hand, santa_hand)
-            conn.execute(
-                "UPDATE players SET hand = ?, status = ? WHERE slot = ?",
-                (p_hand, "out" if res == "lose" else "alive", r["slot"]),
-            )
+            if res == "lose":
+                conn.execute(
+                    "UPDATE players SET hand = ?, status = 'out', last_result = 'lose', ready_next = 0 WHERE slot = ?",
+                    (p_hand, r["slot"]),
+                )
+            else:
+                conn.execute(
+                    "UPDATE players SET hand = ?, status = 'alive', last_result = ?, ready_next = 0 WHERE slot = ?",
+                    (p_hand, "win" if res == "win" else "draw", r["slot"]),
+                )
 
         survivors = conn.execute(
             "SELECT slot, display_id FROM players WHERE status = 'alive' ORDER BY slot ASC"
         ).fetchall()
         if not survivors:
-            conn.execute("UPDATE players SET status = 'alive' WHERE slot = ?", (alive_rows[0]["slot"],))
+            # Keep at least one survivor if everyone lost simultaneously
+            conn.execute(
+                "UPDATE players SET status = 'alive', last_result = 'win', ready_next = 0 WHERE slot = ?",
+                (alive_rows[0]["slot"],),
+            )
             survivors = [alive_rows[0]]
 
-        if len(survivors) == 1:
-            w = survivors[0]
-            conn.execute("UPDATE players SET status = 'winner' WHERE slot = ?", (w["slot"],))
-            set_meta(conn, {
-                "santa_hand": santa_hand,
-                "chal_hand": chal_hand,
-                "center_text": "👑",
-                "verdict": f"최후의 1인: {w['display_id']}",
-            })
+        winner_id = crown_if_single_survivor(conn)
+        if winner_id:
+            set_meta(conn, {"santa_hand": santa_hand, "chal_hand": chal_hand})
         else:
             lbl = "코하" if chal == "koha" else "마하"
             set_meta(conn, {
-                "round": str(round_num + 1),
+                "phase": "result",
                 "santa_hand": santa_hand,
                 "chal_hand": chal_hand,
                 "center_text": "승!" if out == "win" else "패!",
-                "verdict": f"{lbl} 우세 · {len(survivors)}명 생존" if out == "win" else f"산타 승리 · {len(survivors)}명 생존",
+                "winner_id": "",
+                "verdict": (
+                    f"{lbl} 승리 · {len(survivors)}명 생존! [다음 라운드] 대기 중"
+                    if out == "win"
+                    else f"산타 승리 · {len(survivors)}명 생존! [다음 라운드] 대기 중"
+                ),
             })
+        conn.execute("COMMIT")
+        return jsonify(ok=True, **read_snapshot(conn))
+    finally:
+        conn.close()
+
+
+@app.post("/api/admin/next_round")
+def admin_next_round():
+    """Start the next round: ONLY alive players are re-enabled; eliminated (out) stay locked."""
+    if not check_admin():
+        return jsonify(ok=False, error="관리자 PIN이 올바르지 않습니다."), 403
+    conn = get_conn()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        meta = {r["k"]: r["v"] for r in conn.execute("SELECT k, v FROM meta").fetchall()}
+        round_num = int(meta.get("round", "1"))
+        alive_rows = conn.execute(
+            "SELECT slot FROM players WHERE status = 'alive'"
+        ).fetchall()
+        if not alive_rows:
+            w = conn.execute("SELECT slot FROM players WHERE status = 'winner'").fetchone()
+            if w:
+                conn.execute("COMMIT")
+                return jsonify(ok=False, error="이미 최후의 1인이 확정되었습니다. 새 게임을 시작해 주세요."), 400
+            conn.execute("ROLLBACK")
+            return jsonify(ok=False, error="생존자가 없습니다."), 400
+        if len(alive_rows) == 1:
+            crown_if_single_survivor(conn)
+            conn.execute("COMMIT")
+            return jsonify(ok=True, **read_snapshot(conn))
+
+        next_r = round_num + 1
+        # Reset ONLY alive players; out players keep status='out', last_result='lose' (grey & locked)
+        conn.execute(
+            "UPDATE players SET hand = '', last_result = '', ready_next = 0 WHERE status = 'alive'"
+        )
+        set_meta(conn, {
+            "round": str(next_r),
+            "phase": "playing",
+            "santa_hand": "",
+            "chal_hand": "",
+            "center_text": "VS",
+            "winner_id": "",
+            "verdict": f"ROUND {next_r} · {len(alive_rows)}명 가위·바위·보 선택 중",
+        })
         conn.execute("COMMIT")
         return jsonify(ok=True, **read_snapshot(conn))
     finally:
@@ -407,10 +557,18 @@ def admin_fill_demo():
         conn.execute("DELETE FROM players")
         for idx, nm in enumerate(names, start=1):
             conn.execute(
-                "INSERT INTO players (slot, user_id, display_id, char, hand, status) VALUES (?, ?, ?, ?, '', 'alive')",
+                "INSERT INTO players (slot, user_id, display_id, char, hand, status, last_result, ready_next) VALUES (?, ?, ?, ?, '', 'alive', '', 0)",
                 (idx, f"demo-{idx}", nm, "koha" if idx % 2 == 1 else "maha"),
             )
-        set_meta(conn, {"round": "1", "santa_hand": "", "chal_hand": "", "center_text": "VS", "verdict": "라운드 대기 중"})
+        set_meta(conn, {
+            "round": "1",
+            "phase": "playing",
+            "santa_hand": "",
+            "chal_hand": "",
+            "center_text": "VS",
+            "winner_id": "",
+            "verdict": "ROUND 1 · 가위·바위·보 선택 중",
+        })
         conn.execute("COMMIT")
         return jsonify(ok=True, **read_snapshot(conn))
     finally:
@@ -423,8 +581,16 @@ def admin_reset_match():
         return jsonify(ok=False, error="관리자 PIN이 올바르지 않습니다."), 403
     conn = get_conn()
     try:
-        conn.execute("UPDATE players SET status = 'alive', hand = ''")
-        set_meta(conn, {"round": "1", "santa_hand": "", "chal_hand": "", "center_text": "VS", "verdict": "라운드 대기 중"})
+        conn.execute("UPDATE players SET status = 'alive', hand = '', last_result = '', ready_next = 0")
+        set_meta(conn, {
+            "round": "1",
+            "phase": "playing",
+            "santa_hand": "",
+            "chal_hand": "",
+            "center_text": "VS",
+            "winner_id": "",
+            "verdict": "ROUND 1 · 새 게임 시작!",
+        })
         return jsonify(ok=True, **read_snapshot(conn))
     finally:
         conn.close()
@@ -437,7 +603,15 @@ def admin_clear():
     conn = get_conn()
     try:
         conn.execute("DELETE FROM players")
-        set_meta(conn, {"round": "1", "santa_hand": "", "chal_hand": "", "center_text": "VS", "verdict": "참가자 대기 중"})
+        set_meta(conn, {
+            "round": "1",
+            "phase": "playing",
+            "santa_hand": "",
+            "chal_hand": "",
+            "center_text": "VS",
+            "winner_id": "",
+            "verdict": "참가자 대기 중",
+        })
         return jsonify(ok=True, **read_snapshot(conn))
     finally:
         conn.close()
